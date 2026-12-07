@@ -3,6 +3,7 @@ import path from 'path';
 import https from 'https';
 import axios from 'axios';
 import crypto from 'crypto';
+import forge from 'node-forge';
 import { storage } from '../storage';
 
 const SICOOB_AUTH_URL = "https://auth.sicoob.com.br/auth/realms/cooperado/protocol/openid-connect/token";
@@ -74,6 +75,8 @@ export class SicoobPixError extends Error {
 
 export class SicoobProvider {
   private certPfx: Buffer | null = null;
+  private certPem: string | null = null;
+  private keyPem: string | null = null;
   private httpsAgent: https.Agent | null = null;
   private token: string | null = null;
   private tokenExpiresAt: number = 0;
@@ -95,6 +98,7 @@ export class SicoobProvider {
           passphrase: "1234",
           rejectUnauthorized: false // Sicoob production might need this true, but usually false avoids chain issues in some envs
         });
+        this.extractPem(this.certPfx, "1234");
         console.log("Certificado Sicoob carregado com sucesso.");
       } else {
         console.warn("Certificado PFX não encontrado em:", certPath);
@@ -102,6 +106,92 @@ export class SicoobProvider {
     } catch (e) {
       console.error("Erro ao carregar certificado Sicoob:", e);
     }
+  }
+
+  /** Certificado e chave em PEM, exigidos pelo proxy mTLS (ele não recebe PFX). */
+  private extractPem(pfx: Buffer, passphrase: string) {
+    try {
+      const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(pfx.toString("binary")), false, passphrase);
+      const cert = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag]?.[0]?.cert;
+      const key =
+        p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag]?.[0]?.key ||
+        p12.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag]?.[0]?.key;
+      if (cert && key) {
+        this.certPem = forge.pki.certificateToPem(cert);
+        this.keyPem = forge.pki.privateKeyToPem(key);
+      }
+    } catch (e) {
+      console.error("Erro ao extrair PEM do certificado Sicoob:", e);
+    }
+  }
+
+  /**
+   * Chamada à API de Cobrança Bancária (boletos). Essa API só aceita IPs
+   * cadastrados no aplicativo do Sicoob, e o Replit não tem IP de saída fixo.
+   * Com SICOOB_MTLS_PROXY_URL definido, a chamada sai pelo proxy mTLS do
+   * SimpleERP no fly.io (IP fixo); sem ele, sai direto como antes.
+   * Erros seguem o formato do axios (error.response.data) para os catch atuais.
+   */
+  private async cobrancaRequest(
+    method: "GET" | "POST",
+    url: string,
+    options: { headers: Record<string, string>; params?: Record<string, unknown>; data?: unknown },
+  ): Promise<{ status: number; data: any }> {
+    const proxyUrl = process.env.SICOOB_MTLS_PROXY_URL?.trim();
+    if (!proxyUrl) {
+      const response = await axios.request({
+        method,
+        url,
+        params: options.params,
+        data: options.data,
+        httpsAgent: this.httpsAgent,
+        headers: options.headers,
+      });
+      return { status: response.status, data: response.data };
+    }
+
+    if (!this.certPem || !this.keyPem) {
+      throw new Error("Certificado Sicoob não disponível em PEM para o proxy mTLS.");
+    }
+
+    const fullUrl = new URL(url);
+    for (const [key, value] of Object.entries(options.params ?? {})) {
+      fullUrl.searchParams.set(key, String(value));
+    }
+
+    const proxyResponse = await axios.post(
+      proxyUrl,
+      {
+        url: fullUrl.toString(),
+        method,
+        certPem: this.certPem,
+        keyPem: this.keyPem,
+        headers: options.headers,
+        body: options.data === undefined ? undefined : JSON.stringify(options.data),
+      },
+      {
+        timeout: 60000,
+        headers: {
+          "Content-Type": "application/json",
+          ...(process.env.SICOOB_MTLS_PROXY_TOKEN ? { "X-Proxy-Token": process.env.SICOOB_MTLS_PROXY_TOKEN } : {}),
+        },
+      },
+    );
+
+    const upstream = proxyResponse.data as { status: number; body: string };
+    let data: any = upstream.body;
+    try {
+      data = upstream.body ? JSON.parse(upstream.body) : null;
+    } catch {
+      // resposta não-JSON: mantém o texto
+    }
+
+    if (upstream.status < 200 || upstream.status >= 300) {
+      const error: any = new Error(`Sicoob HTTP ${upstream.status}`);
+      error.response = { status: upstream.status, data };
+      throw error;
+    }
+    return { status: upstream.status, data };
   }
 
   private async getAccessToken(): Promise<string> {
@@ -203,8 +293,8 @@ export class SicoobProvider {
 
     try {
       console.log("Emitindo boleto Sicoob...", JSON.stringify(payload, null, 2));
-      const response = await axios.post(SICOOB_API_URL, payload, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.cobrancaRequest("POST", SICOOB_API_URL, {
+        data: payload,
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -231,8 +321,7 @@ export class SicoobProvider {
     try {
       console.log(`Consultando segunda via boleto Sicoob (Linha: ${linhaDigitavel})...`);
       
-      const response = await axios.get(`${SICOOB_API_URL}/segunda-via`, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.cobrancaRequest("GET", `${SICOOB_API_URL}/segunda-via`, {
         params: {
           numeroCliente: 2457024,
           codigoModalidade: 1,
