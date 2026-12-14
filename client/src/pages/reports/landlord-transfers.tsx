@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { PermissionGuard } from "@/components/permission-guard";
+import { formatPaymentDate } from "@shared/payment-date";
 import type { LandlordTransfer, Landlord, Receipt, Contract, Property } from "@shared/schema";
 
 const months = [
@@ -392,7 +393,7 @@ export default function LandlordTransfersReportPage() {
                               )}
                             </TableCell>
                             <TableCell>
-                              {transfer.paidAt ? new Date(transfer.paidAt).toLocaleDateString("pt-BR") : "-"}
+                              {transfer.paidAt ? formatPaymentDate(transfer.paidAt) : "-"}
                             </TableCell>
                             <TableCell className="text-right font-medium">
                               R$ {Number(transfer.amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
@@ -524,7 +525,7 @@ export default function LandlordTransfersReportPage() {
                       {transfer.refMonth && transfer.refYear ? `${String(transfer.refMonth).padStart(2, '0')}/${transfer.refYear}` : "-"}
                     </td>
                     <td className="py-2 text-center text-gray-600 whitespace-nowrap">
-                      {transfer.paidAt ? new Date(transfer.paidAt).toLocaleDateString("pt-BR") : "-"}
+                      {transfer.paidAt ? formatPaymentDate(transfer.paidAt) : "-"}
                     </td>
                     <td className="py-2 text-center whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded text-xs border ${

@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PermissionGuard } from "@/components/permission-guard";
+import { formatPaymentDate, formatPaymentDateTime, paymentDay, paymentTime } from "@shared/payment-date";
 
 const statusLabels: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline"; icon: any }> = {
   pending: { label: "Pendente", variant: "outline", icon: Clock },
@@ -52,10 +53,12 @@ export default function TransfersPage() {
   const [filterYear, setFilterYear] = useState<string>(String(new Date().getFullYear()));
 
   const [transferToPayManual, setTransferToPayManual] = useState<LandlordTransfer | null>(null);
-  const [manualPaymentDate, setManualPaymentDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [manualPaymentDate, setManualPaymentDate] = useState<string>(() => paymentDay(new Date()));
+  const [manualPaymentTime, setManualPaymentTime] = useState<string>("");
   
   const [transferToEditDate, setTransferToEditDate] = useState<LandlordTransfer | null>(null);
   const [editDateValue, setEditDateValue] = useState<string>("");
+  const [editTimeValue, setEditTimeValue] = useState<string>("");
 
   const { data: transfers, isLoading } = useQuery<EnrichedLandlordTransfer[]>({ 
     queryKey: ["/api/transfers", { month: filterMonth, year: filterYear }],
@@ -93,7 +96,7 @@ export default function TransfersPage() {
   });
 
   const manualTransferMutation = useMutation({
-    mutationFn: async ({ id, paidAt }: { id: string; paidAt: string }) => apiRequest("POST", `/api/transfers/${id}/manual`, { paidAt }),
+    mutationFn: async ({ id, paidAt, paidTime }: { id: string; paidAt: string; paidTime: string }) => apiRequest("POST", `/api/transfers/${id}/manual`, { paidAt, paidTime }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/transfers"] });
       queryClient.invalidateQueries({ queryKey: ["/api/cash"] });
@@ -105,7 +108,7 @@ export default function TransfersPage() {
   });
 
   const updateTransferDateMutation = useMutation({
-    mutationFn: async ({ id, paidAt }: { id: string; paidAt: string }) => apiRequest("PATCH", `/api/transfers/${id}/date`, { paidAt }),
+    mutationFn: async ({ id, paidAt, paidTime }: { id: string; paidAt: string; paidTime: string }) => apiRequest("PATCH", `/api/transfers/${id}/date`, { paidAt, paidTime }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/transfers"] });
       queryClient.invalidateQueries({ queryKey: ["/api/cash"] });
@@ -203,7 +206,7 @@ export default function TransfersPage() {
     propertyName: string,
     ref: string
   ) => {
-    const paidAt = transfer.paidAt ? new Date(transfer.paidAt).toLocaleString("pt-BR") : new Date().toLocaleString("pt-BR");
+    const paidAt = transfer.paidAt ? formatPaymentDateTime(transfer.paidAt) : "-";
     const amount = Number(transfer.amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 });
 
     const message = [
@@ -213,7 +216,7 @@ export default function TransfersPage() {
       `Imóvel: ${propertyName}`,
       `Referência: ${ref}`,
       `Valor: R$ ${amount}`,
-      `Data/Hora: ${paidAt}`,
+      `${transfer.paidAt && paymentTime(transfer.paidAt) ? "Data/Hora" : "Data"}: ${paidAt}`,
       `ID Transferência: ${transfer.providerTransferId || "-"}`,
     ].join("\n");
 
@@ -444,7 +447,7 @@ export default function TransfersPage() {
                         <TableCell>{ref}</TableCell>
                         <TableCell className="hidden md:table-cell text-sm text-muted-foreground">
                           {transfer.paidAt
-                            ? new Date(transfer.paidAt).toLocaleDateString("pt-BR")
+                            ? formatPaymentDate(transfer.paidAt)
                             : "-"}
                         </TableCell>
                         <TableCell className="font-medium">R$ {Number(transfer.amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</TableCell>
@@ -512,7 +515,8 @@ export default function TransfersPage() {
                                     variant="secondary"
                                     onClick={() => {
                                       setTransferToPayManual(transfer);
-                                      setManualPaymentDate(new Date().toISOString().split('T')[0]);
+                                      setManualPaymentDate(paymentDay(new Date()));
+                                      setManualPaymentTime(paymentTime(new Date()));
                                     }}
                                     disabled={executeTransferMutation.isPending || manualTransferMutation.isPending}
                                     data-testid={`button-manual-transfer-${transfer.id}`}
@@ -533,7 +537,8 @@ export default function TransfersPage() {
                                     variant="outline"
                                     onClick={() => {
                                       setTransferToEditDate(transfer);
-                                      setEditDateValue(transfer.paidAt ? new Date(transfer.paidAt).toISOString().split('T')[0] : '');
+                                      setEditDateValue(transfer.paidAt ? paymentDay(transfer.paidAt) : '');
+                                      setEditTimeValue(transfer.paidAt ? paymentTime(transfer.paidAt) : '');
                                     }}
                                     title="Editar Data"
                                   >
@@ -627,7 +632,7 @@ export default function TransfersPage() {
           <DialogHeader>
             <DialogTitle>Registrar Pagamento Manual</DialogTitle>
             <DialogDescription>
-              Informe a data em que o pagamento foi realizado ao proprietário.
+              Informe a data e o horário em que o pagamento foi realizado ao proprietário.
               Esta data será usada para registrar a saída no caixa.
             </DialogDescription>
           </DialogHeader>
@@ -644,6 +649,22 @@ export default function TransfersPage() {
                 className="col-span-3"
               />
             </div>
+            <div className="grid grid-cols-4 items-center gap-4">
+              <Label htmlFor="manual-time" className="text-right">
+                Horário
+              </Label>
+              <div className="col-span-3 space-y-1">
+                <Input
+                  id="manual-time"
+                  type="time"
+                  value={manualPaymentTime}
+                  onChange={(e) => setManualPaymentTime(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Sai no comprovante. Em branco, o comprovante mostra só a data.
+                </p>
+              </div>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTransferToPayManual(null)}>
@@ -654,7 +675,8 @@ export default function TransfersPage() {
                 if (transferToPayManual && manualPaymentDate) {
                   manualTransferMutation.mutate({ 
                     id: transferToPayManual.id, 
-                    paidAt: manualPaymentDate 
+                    paidAt: manualPaymentDate,
+                    paidTime: manualPaymentTime,
                   });
                 }
               }}
@@ -689,6 +711,22 @@ export default function TransfersPage() {
                 className="col-span-3"
               />
             </div>
+            <div className="grid grid-cols-4 items-center gap-4">
+              <Label htmlFor="edit-time" className="text-right">
+                Horário
+              </Label>
+              <div className="col-span-3 space-y-1">
+                <Input
+                  id="edit-time"
+                  type="time"
+                  value={editTimeValue}
+                  onChange={(e) => setEditTimeValue(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Sai no comprovante. Em branco, o comprovante mostra só a data.
+                </p>
+              </div>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTransferToEditDate(null)}>
@@ -699,7 +737,8 @@ export default function TransfersPage() {
                 if (transferToEditDate && editDateValue) {
                   updateTransferDateMutation.mutate({ 
                     id: transferToEditDate.id, 
-                    paidAt: editDateValue 
+                    paidAt: editDateValue,
+                    paidTime: editTimeValue,
                   });
                 }
               }}
@@ -824,9 +863,7 @@ export default function TransfersPage() {
                       <span className="text-muted-foreground">Data do Pagamento:</span>
                       <span>
                         {selectedTransfer.paidAt
-                          ? new Date(selectedTransfer.paidAt).toLocaleDateString(
-                              "pt-BR",
-                            )
+                          ? formatPaymentDateTime(selectedTransfer.paidAt)
                           : "-"}
                       </span>
                     </div>

@@ -46,6 +46,7 @@ import speakeasy from "speakeasy";
 import QRCode from "qrcode";
 import axios from "axios";
 import JSZip from "jszip";
+import { buildPaymentDate, paymentDay } from "@shared/payment-date";
 
 const execFileAsync = promisify(execFile);
 
@@ -7146,7 +7147,7 @@ export async function registerRoutes(
 
   app.post("/api/transfers/:id/manual", requireAuth, async (req, res) => {
     try {
-      const { paidAt } = req.body;
+      const { paidAt, paidTime } = req.body;
       const transfer = await storage.getLandlordTransfer(getSingleParam(req.params.id));
       if (!transfer) return res.status(404).json({ error: "Repasse não encontrado" });
       
@@ -7160,8 +7161,13 @@ export async function registerRoutes(
 
       const receipt = await storage.getReceipt(transfer.receiptId);
 
-      const paymentDate = paidAt ? new Date(paidAt) : new Date();
-      const paymentDateStr = paymentDate.toISOString().split("T")[0];
+      let paymentDate: Date;
+      try {
+        paymentDate = paidAt ? buildPaymentDate(paidAt, paidTime) : new Date();
+      } catch (error: any) {
+        return res.status(400).json({ error: error.message });
+      }
+      const paymentDateStr = paymentDay(paymentDate);
 
       // Atualiza status do repasse
       await storage.updateLandlordTransfer(transfer.id, {
@@ -7195,7 +7201,7 @@ export async function registerRoutes(
 
   app.patch("/api/transfers/:id/date", requireAuth, async (req, res) => {
     try {
-      const { paidAt } = req.body;
+      const { paidAt, paidTime } = req.body;
       if (!paidAt) return res.status(400).json({ error: "Data de pagamento obrigatória" });
 
       const transfer = await storage.getLandlordTransfer(getSingleParam(req.params.id));
@@ -7205,8 +7211,13 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Apenas repasses pagos manualmente podem ter a data editada" });
       }
 
-      const newDate = new Date(paidAt);
-      const newDateStr = newDate.toISOString().split("T")[0];
+      let newDate: Date;
+      try {
+        newDate = buildPaymentDate(paidAt, paidTime);
+      } catch (error: any) {
+        return res.status(400).json({ error: error.message });
+      }
+      const newDateStr = paymentDay(newDate);
 
       // Atualiza data do repasse
       await storage.updateLandlordTransfer(transfer.id, {
@@ -7263,10 +7274,12 @@ export async function registerRoutes(
 
           const receipt = await storage.getReceipt(transfer.receiptId);
 
+          const paymentDate = new Date();
+
           // Atualiza status do repasse
           await storage.updateLandlordTransfer(transfer.id, {
             status: "paid",
-            paidAt: new Date(),
+            paidAt: paymentDate,
             paymentMethod: "manual",
             providerTransferId: "MANUAL-BULK-" + Date.now(),
           });
@@ -7279,7 +7292,7 @@ export async function registerRoutes(
           // Cria lançamento no caixa
           await storage.createCashTransaction({
             type: "OUT",
-            date: new Date().toISOString().split("T")[0],
+            date: paymentDay(paymentDate),
             category: "Repasse ao Proprietário",
             description: `Repasse Manual (Lote) para ${landlord.name}`,
             amount: transfer.amount,
