@@ -8,7 +8,11 @@ import { storage } from '../storage';
 
 const SICOOB_AUTH_URL = "https://auth.sicoob.com.br/auth/realms/cooperado/protocol/openid-connect/token";
 const SICOOB_API_URL = "https://api.sicoob.com.br/cobranca-bancaria/v3/boletos";
-const CLIENT_ID = "4e49d786-d22b-46a7-9b87-27a06f297887";
+// Client ID do aplicativo no portal developers.sicoob.com.br. Configurável pelo
+// secret SICOOB_CLIENT_ID (o aplicativo "API SISTEMA" original, 4e49d786-…,
+// foi inativado pelo Sicoob em 12/2026 por falta de IPs de segurança).
+const DEFAULT_CLIENT_ID = "4e49d786-d22b-46a7-9b87-27a06f297887";
+const getClientId = () => process.env.SICOOB_CLIENT_ID?.trim() || DEFAULT_CLIENT_ID;
 const SCOPE = "boletos_inclusao boletos_consulta boletos_alteracao pixpagamentos_escrita pixpagamentos_consulta pixpagamentos_webhook";
 
 /**
@@ -256,7 +260,7 @@ export class SicoobProvider {
     try {
       const params = new URLSearchParams();
       params.append('grant_type', 'client_credentials');
-      params.append('client_id', CLIENT_ID);
+      params.append('client_id', getClientId());
       params.append('scope', SCOPE);
 
       console.log("Autenticando no Sicoob...");
@@ -290,7 +294,7 @@ export class SicoobProvider {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       Accept: "application/json",
-      client_id: CLIENT_ID,
+      client_id: getClientId(),
     };
   }
 
@@ -354,7 +358,7 @@ export class SicoobProvider {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
           'Accept': 'application/json',
-          'client_id': CLIENT_ID
+          'client_id': getClientId()
         }
       });
 
@@ -386,7 +390,7 @@ export class SicoobProvider {
         headers: {
           'Authorization': `Bearer ${token}`,
           'Accept': 'application/json',
-          'client_id': CLIENT_ID
+          'client_id': getClientId()
         }
       });
 
