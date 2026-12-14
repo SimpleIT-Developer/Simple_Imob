@@ -42,6 +42,17 @@ type SicoobPixAudit = {
   providerTransferId?: string | null;
 };
 
+/**
+ * Falha ao obter o token no Sicoob. Acontece antes de qualquer pedido de
+ * pagamento, então nenhum PIX/boleto foi enviado: é seguro tentar de novo.
+ */
+export class SicoobAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SicoobAuthError";
+  }
+}
+
 export class SicoobPixError extends Error {
   phase: SicoobPixAudit["method"];
   requestSent: boolean;
@@ -225,8 +236,13 @@ export class SicoobProvider {
       console.log("Token Sicoob obtido com sucesso.");
       return this.token!;
     } catch (error: any) {
-      console.error("Erro na autenticação Sicoob:", error.response?.data || error.message);
-      throw new Error("Falha na autenticação com Sicoob");
+      const detail = error.response?.data || error.message;
+      console.error("Erro na autenticação Sicoob:", detail);
+      const reason =
+        error.response?.data?.error_description ||
+        error.response?.data?.mensagens?.[0]?.mensagem ||
+        error.message;
+      throw new SicoobAuthError(`Falha na autenticação com Sicoob${reason ? `: ${reason}` : ""}`);
     }
   }
 

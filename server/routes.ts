@@ -11,7 +11,7 @@ import { storage } from "./storage";
 import { pixProvider } from "./providers/MockPixProvider";
 import { nfProvider } from "./providers/MockNfProvider";
 import { NfseNationalProvider } from "./providers/NfseNationalProvider";
-import { SicoobPixError, sicoobProvider } from "./providers/SicoobProvider";
+import { SicoobAuthError, SicoobPixError, sicoobProvider } from "./providers/SicoobProvider";
 import {
   buildPixDedupeKey,
   createPixRequestId,
@@ -7626,6 +7626,24 @@ export async function registerRoutes(
             requestId,
             attemptStatus: newStatus,
           });
+        }
+
+        // Falha no login do Sicoob: nenhum pedido de pagamento foi enviado,
+        // então não há o que confirmar — libera o reenvio.
+        if (error instanceof SicoobAuthError && !providerTransferId) {
+          const authMessage = `${error.message}. Nenhum PIX foi enviado; pode tentar novamente.`;
+          await updatePixTransferAttempt(attempt.id, {
+            status: "ERRO",
+            responseReceived: safeJsonStringify({ message: error.message }),
+            responseReceivedAt: new Date(),
+            providerStatus: "FALHA_AUTENTICACAO",
+            errorMessage: authMessage,
+          });
+          await storage.updateLandlordTransfer(transfer.id, {
+            status: "failed",
+            errorMessage: authMessage,
+          });
+          return res.status(502).json({ error: authMessage, requestId, attemptStatus: "ERRO" });
         }
 
         await updatePixTransferAttempt(attempt.id, {
