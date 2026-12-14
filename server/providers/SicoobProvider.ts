@@ -11,7 +11,7 @@ const SICOOB_API_URL = "https://api.sicoob.com.br/cobranca-bancaria/v3/boletos";
 // Client ID do aplicativo no portal developers.sicoob.com.br. Configurável pelo
 // secret SICOOB_CLIENT_ID (o aplicativo "API SISTEMA" original, 4e49d786-…,
 // foi inativado pelo Sicoob em 12/2026 por falta de IPs de segurança).
-const DEFAULT_CLIENT_ID = "4e49d786-d22b-46a7-9b87-27a06f297887";
+const DEFAULT_CLIENT_ID = "9b9bfc7a-2611-42e7-8a0d-4ce66b1b528f";
 const getClientId = () => process.env.SICOOB_CLIENT_ID?.trim() || DEFAULT_CLIENT_ID;
 const SCOPE = "boletos_inclusao boletos_consulta boletos_alteracao pixpagamentos_escrita pixpagamentos_consulta pixpagamentos_webhook";
 
