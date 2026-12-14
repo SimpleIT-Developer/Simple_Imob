@@ -137,16 +137,31 @@ export class SicoobProvider {
   }
 
   /**
-   * Chamada à API de Cobrança Bancária (boletos). Essa API só aceita IPs
-   * cadastrados no aplicativo do Sicoob, e o Replit não tem IP de saída fixo.
-   * Com SICOOB_MTLS_PROXY_URL definido, a chamada sai pelo proxy mTLS do
-   * SimpleERP no fly.io (IP fixo); sem ele, sai direto como antes.
-   * Erros seguem o formato do axios (error.response.data) para os catch atuais.
+   * Toda chamada ao Sicoob (token, PIX e boletos) passa por aqui.
+   *
+   * O aplicativo do Sicoob exige que as chamadas venham de IPs cadastrados, e
+   * o Replit não tem IP de saída fixo. Com SICOOB_MTLS_PROXY_URL definido, a
+   * chamada sai pelo proxy mTLS do SimpleERP no fly.io (IP fixo 209.71.78.243);
+   * sem ele, sai direto como antes.
+   *
+   * Os erros mantêm o formato do axios, porque a classificação de PIX
+   * (buildSicoobPixError) depende disso:
+   * - resposta HTTP do Sicoob (ou recusa do próprio proxy, que nunca chegou ao
+   *   Sicoob) -> erro com `response`: não ambíguo;
+   * - proxy avisando que a conexão com o Sicoob caiu (502) ou falha ao falar
+   *   com o proxy -> erro SEM `response` e com código de rede: ambíguo, o PIX
+   *   pode ter sido processado e precisa ser confirmado antes de reenviar.
    */
-  private async cobrancaRequest(
+  private async sicoobRequest(
     method: "GET" | "POST",
     url: string,
-    options: { headers: Record<string, string>; params?: Record<string, unknown>; data?: unknown },
+    options: {
+      headers: Record<string, string>;
+      params?: Record<string, unknown>;
+      data?: unknown;
+      form?: URLSearchParams;
+      timeout?: number;
+    },
   ): Promise<{ status: number; data: any }> {
     const proxyUrl = process.env.SICOOB_MTLS_PROXY_URL?.trim();
     if (!proxyUrl) {
@@ -154,8 +169,9 @@ export class SicoobProvider {
         method,
         url,
         params: options.params,
-        data: options.data,
+        data: options.form ?? options.data,
         httpsAgent: this.httpsAgent,
+        timeout: options.timeout,
         headers: options.headers,
       });
       return { status: response.status, data: response.data };
@@ -170,24 +186,45 @@ export class SicoobProvider {
       fullUrl.searchParams.set(key, String(value));
     }
 
-    const proxyResponse = await axios.post(
-      proxyUrl,
-      {
-        url: fullUrl.toString(),
-        method,
-        certPem: this.certPem,
-        keyPem: this.keyPem,
-        headers: options.headers,
-        body: options.data === undefined ? undefined : JSON.stringify(options.data),
-      },
-      {
-        timeout: 60000,
-        headers: {
-          "Content-Type": "application/json",
-          ...(process.env.SICOOB_MTLS_PROXY_TOKEN ? { "X-Proxy-Token": process.env.SICOOB_MTLS_PROXY_TOKEN } : {}),
+    const body = options.form
+      ? options.form.toString()
+      : options.data === undefined
+        ? undefined
+        : JSON.stringify(options.data);
+    const headers = { ...options.headers };
+    if (body !== undefined) headers["Content-Length"] = String(Buffer.byteLength(body));
+
+    let proxyResponse;
+    try {
+      proxyResponse = await axios.post(
+        proxyUrl,
+        { url: fullUrl.toString(), method, certPem: this.certPem, keyPem: this.keyPem, headers, body },
+        {
+          timeout: (options.timeout ?? 30000) + 15000,
+          headers: {
+            "Content-Type": "application/json",
+            ...(process.env.SICOOB_MTLS_PROXY_TOKEN ? { "X-Proxy-Token": process.env.SICOOB_MTLS_PROXY_TOKEN } : {}),
+          },
         },
-      },
-    );
+      );
+    } catch (error: any) {
+      if (error?.response?.status === 502) {
+        // O proxy chegou a tentar o Sicoob e a conexão falhou: resultado desconhecido.
+        const detail = String(error.response.data?.detail || "Upstream failed");
+        const networkError: any = new Error(`Proxy mTLS: conexão com o Sicoob falhou (${detail})`);
+        networkError.code = /timeout/i.test(detail) ? "ETIMEDOUT" : "ECONNRESET";
+        networkError.isAxiosError = true;
+        throw networkError;
+      }
+      if (error?.response) {
+        // Recusa do próprio proxy (token, host não liberado): nada chegou ao Sicoob.
+        const refused: any = new Error(`Proxy mTLS recusou a chamada (HTTP ${error.response.status})`);
+        refused.isAxiosError = true;
+        refused.response = { status: error.response.status, data: { proxy: error.response.data } };
+        throw refused;
+      }
+      throw error; // sem resposta do proxy (timeout/rede): ambíguo
+    }
 
     const upstream = proxyResponse.data as { status: number; body: string };
     let data: any = upstream.body;
@@ -198,7 +235,8 @@ export class SicoobProvider {
     }
 
     if (upstream.status < 200 || upstream.status >= 300) {
-      const error: any = new Error(`Sicoob HTTP ${upstream.status}`);
+      const error: any = new Error(`Request failed with status code ${upstream.status}`);
+      error.isAxiosError = true;
       error.response = { status: upstream.status, data };
       throw error;
     }
@@ -222,8 +260,9 @@ export class SicoobProvider {
       params.append('scope', SCOPE);
 
       console.log("Autenticando no Sicoob...");
-      const response = await axios.post(SICOOB_AUTH_URL, params, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.sicoobRequest("POST", SICOOB_AUTH_URL, {
+        form: params,
+        timeout: 30000,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded'
         }
@@ -309,7 +348,7 @@ export class SicoobProvider {
 
     try {
       console.log("Emitindo boleto Sicoob...", JSON.stringify(payload, null, 2));
-      const response = await this.cobrancaRequest("POST", SICOOB_API_URL, {
+      const response = await this.sicoobRequest("POST", SICOOB_API_URL, {
         data: payload,
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -337,7 +376,7 @@ export class SicoobProvider {
     try {
       console.log(`Consultando segunda via boleto Sicoob (Linha: ${linhaDigitavel})...`);
       
-      const response = await this.cobrancaRequest("GET", `${SICOOB_API_URL}/segunda-via`, {
+      const response = await this.sicoobRequest("GET", `${SICOOB_API_URL}/segunda-via`, {
         params: {
           numeroCliente: 2457024,
           codigoModalidade: 1,
@@ -369,8 +408,8 @@ export class SicoobProvider {
     try {
       console.log(`Iniciando pagamento PIX para chave: ${chave}`);
       
-      const response = await axios.post("https://api.sicoob.com.br/pix-pagamentos/v2/pagamentos", requestPayload, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.sicoobRequest("POST", "https://api.sicoob.com.br/pix-pagamentos/v2/pagamentos", {
+        data: requestPayload,
         timeout: 30000,
         headers: this.buildPixHeaders(token),
       });
@@ -456,8 +495,8 @@ export class SicoobProvider {
 
       console.log(`Confirmando pagamento PIX (${endToEndId}) - Valor: ${valorFormatado}`);
       
-      const response = await axios.post("https://api.sicoob.com.br/pix-pagamentos/v2/pagamentos/confirmacao", payload, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.sicoobRequest("POST", "https://api.sicoob.com.br/pix-pagamentos/v2/pagamentos/confirmacao", {
+        data: payload,
         timeout: 30000,
         headers: this.buildPixHeaders(token),
       });
@@ -566,11 +605,11 @@ export class SicoobProvider {
 
       console.log("Confirmando pagamento PIX por Agência/Conta:", payload);
 
-      const response = await axios.post(
+      const response = await this.sicoobRequest(
+        "POST",
         "https://api.sicoob.com.br/pix-pagamentos/v2/pagamentos/confirmacao",
-        payload,
         {
-          httpsAgent: this.httpsAgent,
+          data: payload,
           timeout: 30000,
           headers: this.buildPixHeaders(token),
         }
@@ -667,8 +706,7 @@ export class SicoobProvider {
     const url = this.getPixConsultUrl(providerTransferId);
 
     try {
-      const response = await axios.get(url, {
-        httpsAgent: this.httpsAgent,
+      const response = await this.sicoobRequest("GET", url, {
         timeout: 30000,
         headers: this.buildPixHeaders(token),
       });
