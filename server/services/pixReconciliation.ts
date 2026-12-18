@@ -24,6 +24,9 @@ import {
 export const PIX_PROCESSING_MESSAGE =
   "PIX enviado e em processamento no Sicoob. O sistema confirma automaticamente em alguns minutos.";
 
+export const PIX_NOT_FOUND_MESSAGE =
+  "O Sicoob não localizou este PIX na consulta. Não reenvie pelo sistema: confira no extrato. Se saiu, registre pelo Pagamento Manual; se não saiu, pague pelo internet banking e registre pelo Pagamento Manual.";
+
 export type PixOutcomeResult = {
   type: "confirmed" | "rejected" | "processing" | "released" | "blocked";
   statusCode: number;
@@ -266,26 +269,29 @@ export async function handlePixAttemptReconciliation(params: {
   }
 
   if (!consult.found) {
+    // "Não encontrado" NÃO prova que o PIX não saiu: em 12/2026 a consulta do
+    // Sicoob respondeu 404 vazio até para PIX já pagos. Liberar reenvio aqui
+    // pode pagar em dobro. A tentativa continua bloqueando; a equipe confere
+    // no extrato e, se não saiu, registra pelo Pagamento Manual.
     await updatePixTransferAttempt(attempt.id, {
-      status: "ERRO",
       providerStatus: consult.providerStatus,
       responseReceived: safeJsonStringify(consult.responseData),
       responseReceivedAt: new Date(),
-      errorMessage: "Reconsulta no SICOOB não localizou o PIX. Nova tentativa manual liberada.",
+      errorMessage: PIX_NOT_FOUND_MESSAGE,
     });
 
     await pool.query(
-      `UPDATE landlord_transfers SET status = 'failed', error_message = $2 WHERE id = $1 AND status <> 'paid'`,
-      [params.transfer.id, "Tentativa anterior não foi localizada no SICOOB. Agora é seguro tentar novamente manualmente."],
+      `UPDATE landlord_transfers SET error_message = $2 WHERE id = $1 AND status <> 'paid'`,
+      [params.transfer.id, PIX_NOT_FOUND_MESSAGE],
     );
 
     return {
-      type: "released",
+      type: "blocked",
       statusCode: 409,
       payload: {
-        error: "Tentativa anterior não foi localizada no SICOOB. Agora é seguro tentar novamente manualmente.",
-        attemptStatus: "ERRO",
-        canRetry: true,
+        error: PIX_NOT_FOUND_MESSAGE,
+        attemptStatus: attempt.status,
+        providerTransferId: attempt.providerTransferId,
       },
     };
   }

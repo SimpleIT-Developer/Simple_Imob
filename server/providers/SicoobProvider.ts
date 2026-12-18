@@ -13,7 +13,16 @@ const SICOOB_API_URL = "https://api.sicoob.com.br/cobranca-bancaria/v3/boletos";
 // foi inativado pelo Sicoob em 12/2026 por falta de IPs de segurança).
 const DEFAULT_CLIENT_ID = "9b9bfc7a-2611-42e7-8a0d-4ce66b1b528f";
 const getClientId = () => process.env.SICOOB_CLIENT_ID?.trim() || DEFAULT_CLIENT_ID;
-const SCOPE = "boletos_inclusao boletos_consulta boletos_alteracao pixpagamentos_escrita pixpagamentos_consulta pixpagamentos_webhook";
+// PIX usa um aplicativo próprio, só com Pix Pagamentos (criado em 18/12/2026).
+// Configurável pelo secret SICOOB_PIX_CLIENT_ID.
+const DEFAULT_PIX_CLIENT_ID = "a52f449d-f008-435d-8486-b98faa974f3c";
+const getPixClientId = () => process.env.SICOOB_PIX_CLIENT_ID?.trim() || DEFAULT_PIX_CLIENT_ID;
+type SicoobApp = "cobranca" | "pix";
+const SCOPES: Record<SicoobApp, string> = {
+  cobranca: "boletos_inclusao boletos_consulta boletos_alteracao",
+  pix: "pixpagamentos_escrita pixpagamentos_consulta pixpagamentos_webhook",
+};
+const clientIdFor = (app: SicoobApp) => (app === "pix" ? getPixClientId() : getClientId());
 
 /**
  * Resultado de um PIX no Sicoob a partir do campo `estado`.
@@ -93,8 +102,7 @@ export class SicoobProvider {
   private certPem: string | null = null;
   private keyPem: string | null = null;
   private httpsAgent: https.Agent | null = null;
-  private token: string | null = null;
-  private tokenExpiresAt: number = 0;
+  private tokens: Partial<Record<SicoobApp, { token: string; expiresAt: number }>> = {};
 
   constructor() {
     this.loadCert();
@@ -247,21 +255,22 @@ export class SicoobProvider {
     return { status: upstream.status, data };
   }
 
-  private async getAccessToken(): Promise<string> {
+  private async getAccessToken(app: SicoobApp = "cobranca"): Promise<string> {
     if (!this.httpsAgent) {
       throw new Error("Certificado digital não configurado.");
     }
 
     // Check if token is valid (with 60s buffer)
-    if (this.token && Date.now() < this.tokenExpiresAt - 60000) {
-      return this.token;
+    const cached = this.tokens[app];
+    if (cached && Date.now() < cached.expiresAt - 60000) {
+      return cached.token;
     }
 
     try {
       const params = new URLSearchParams();
       params.append('grant_type', 'client_credentials');
-      params.append('client_id', getClientId());
-      params.append('scope', SCOPE);
+      params.append('client_id', clientIdFor(app));
+      params.append('scope', SCOPES[app]);
 
       console.log("Autenticando no Sicoob...");
       const response = await this.sicoobRequest("POST", SICOOB_AUTH_URL, {
@@ -272,12 +281,12 @@ export class SicoobProvider {
         }
       });
 
-      this.token = response.data.access_token;
+      const token: string = response.data.access_token;
       // expires_in is in seconds
-      this.tokenExpiresAt = Date.now() + (response.data.expires_in * 1000);
-      
+      this.tokens[app] = { token, expiresAt: Date.now() + (response.data.expires_in * 1000) };
+
       console.log("Token Sicoob obtido com sucesso.");
-      return this.token!;
+      return token;
     } catch (error: any) {
       const detail = error.response?.data || error.message;
       console.error("Erro na autenticação Sicoob:", detail);
@@ -294,7 +303,7 @@ export class SicoobProvider {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       Accept: "application/json",
-      client_id: getClientId(),
+      client_id: getPixClientId(),
     };
   }
 
@@ -406,7 +415,7 @@ export class SicoobProvider {
   }
 
   async initiatePixPayment(chave: string): Promise<{ endToEndId: string; audit: SicoobPixAudit }> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessToken("pix");
     const requestPayload = { chave };
 
     try {
@@ -484,7 +493,7 @@ export class SicoobProvider {
   }
 
   async confirmPixPayment(endToEndId: string, valor: number, descricao: string): Promise<{ providerTransferId: string; audit: SicoobPixAudit }> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessToken("pix");
 
     try {
       // Format value to "1,99" (Brazilian format)
@@ -580,7 +589,7 @@ export class SicoobProvider {
       boolFavorecido?: boolean;
     }
   ): Promise<{ providerTransferId: string | null; audit: SicoobPixAudit }> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessToken("pix");
 
     try {
       const valorFormatado = valor.toFixed(2).replace('.', ',');
@@ -706,7 +715,7 @@ export class SicoobProvider {
     rejectionReason: string | null;
     responseData: any;
   }> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessToken("pix");
     const url = this.getPixConsultUrl(providerTransferId);
 
     try {
